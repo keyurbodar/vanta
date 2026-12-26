@@ -1,0 +1,30 @@
+# Build outputs
+/target/
+**/*.rs.bk
+*.pdb
+
+# Local runtime state, secrets, profiles & databases
+.vanta/
+.env
+.env.*
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.pem
+*.key
+*.crt
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Temporary & test artifacts
+/tmp/
+node_modules/
+dist/

@@ -1,0 +1,48 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/vanta-proto",
+    "crates/vanta-viewer",
+    "crates/vanta-telemetry",
+    "crates/vanta-vault",
+    "crates/vanta-flow-core",
+    "crates/vanta-axtree",
+    "crates/vanta-mcp",
+    "crates/vanta-node-sys",
+    "crates/vanta-policy",
+    "crates/vanta-store",
+    "crates/vanta-sched-core",
+    "crates/vanta-flow-io",
+    "crates/vanta-script",
+    "crates/vanta-cdp-wire",
+    "crates/vanta-mesh",
+    "crates/vanta-engines",
+    "crates/vanta-cdp-io",
+    "crates/vanta",
+    "crates/vanta-ctl",
+    "crates/vanta-webrtc",
+    "crates/vanta-crawl",
+    "crates/vanta-node",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true

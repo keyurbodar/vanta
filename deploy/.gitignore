@@ -1,0 +1,3 @@
+# Node certificates and keys, and the secrets docker compose reads.
+certs/
+.env

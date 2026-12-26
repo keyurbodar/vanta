@@ -1,0 +1,31 @@
+[package]
+name = "vanta-cdp-wire"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints.rust]
+unsafe_code = "forbid"
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(loom)'] }
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+
+[dependencies]
+bytes = "1"
+vanta-proto = { path = "../vanta-proto" }
+serde.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
+slotmap = "1"
+
+[target.'cfg(loom)'.dependencies]
+loom = "0.7"
+
+[dev-dependencies]
+divan = "0.1"
+proptest = "1"
+stateright = "0.31"
+
+[[bench]]
+name = "cdp_bench"
+harness = false

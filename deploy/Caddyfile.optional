@@ -1,0 +1,9 @@
+# Optional Caddy reverse proxy if you want automated Let's Encrypt ACME certs in front of vanta-ctl.
+# Not required: vanta-ctl terminates TLS 1.3 natively via Blood's pkg/tls.
+
+browser.example.com {
+    reverse_proxy vanta-ctl:8443 {
+        header_up X-Forwarded-Proto {scheme}
+        header_up Host {host}
+    }
+}

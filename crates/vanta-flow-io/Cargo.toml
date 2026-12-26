@@ -1,0 +1,19 @@
+[package]
+name = "vanta-flow-io"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+vanta-flow-core = { path = "../vanta-flow-core" }
+vanta-policy = { path = "../vanta-policy" }
+vanta-proto = { path = "../vanta-proto" }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "http2", "gzip", "brotli", "deflate", "cookies"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { version = "1", features = ["full"] }
+url = "2"

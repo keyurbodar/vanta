@@ -1,0 +1,114 @@
+# Pure-Rust Vanta Stack (vanta-ctl native rustls TLS 1.3 + vanta-node str0m WebRTC + optional coturn)
+#
+# VANTA_JWT_SECRET (nodes) must equal VANTA_CTL_JWT_SECRET: vanta-ctl signs live-view links, nodes check them.
+#
+# Nodes join vanta-ctl over its QUIC mesh, which needs a certificate per node. Take node.crt, node.key,
+# and ctl.crt from the script that `POST /v1/nodes/bootstrap-script` returns for node_name
+# vanta-node-chrome or vanta-node-blood and ctl_endpoint vanta-ctl:10000. Put them in ./certs/<node_name>/,
+# readable by the container's `hb` user, and set in .env:
+#   VANTA_TLS_CERT=/etc/vanta/tls/node.crt
+#   VANTA_TLS_KEY=/etc/vanta/tls/node.key
+#   VANTA_CTL_CA=/etc/vanta/tls/ctl.crt
+# Without them a node still serves its own API, and logs that it is not registering.
+#
+# Headful live views send video over UDP, straight from vanta-node-chrome to the viewer's browser and
+# not through vanta-ctl or a reverse proxy. Each viewer takes one port of VANTA_WEBRTC_UDP_PORTS, which is
+# published below under the same numbers, as WebRTC needs. To watch from another machine:
+#   1. set VANTA_WEBRTC_PUBLIC_IP in .env to the address viewers reach this host at. With the default,
+#      127.0.0.1, live views only work on this host;
+#   2. open those UDP ports (40000-40049 by default) in the host's and the provider's firewall.
+services:
+  vanta-ctl:
+    build:
+      context: ..
+      dockerfile: images/vanta-ctl/Dockerfile
+    command:
+      [
+        "serve",
+        "--bind", "0.0.0.0:8443",
+        "--mesh-bind", "0.0.0.0:10000",
+        "--mesh-name", "vanta-ctl",
+        "--db", "/var/lib/vanta/ctl.db",
+      ]
+    environment:
+      - VANTA_CTL_JWT_SECRET=${VANTA_CTL_JWT_SECRET:?set 32+ byte JWT secret}
+      - VANTA_CTL_VAULT_PASSPHRASE=${VANTA_CTL_VAULT_PASSPHRASE:?set vault passphrase}
+      - VANTA_CTL_API_TOKEN=${VANTA_CTL_API_TOKEN:?set API bearer token}
+    ports:
+      - "8443:8443"
+      - "10000:10000/udp"
+    volumes:
+      - vanta-ctl-data:/var/lib/vanta
+    restart: unless-stopped
+
+  vanta-node-chrome:
+    build:
+      context: ..
+      dockerfile: images/chrome-headful/Dockerfile
+    # The image's own command, with the address and ports of WebRTC added.
+    command:
+      [
+        "serve", "--pid1",
+        "--engine", "chrome",
+        "--headful",
+        "--bind", "0.0.0.0:10001",
+        "--cdp-port", "9222",
+        "--display", ":1",
+        "--no-sandbox",
+        "--screen-size=${VANTA_SCREEN_SIZE:-1920x1080}",
+        "--webrtc-public-ip=${VANTA_WEBRTC_PUBLIC_IP:-127.0.0.1}",
+        "--webrtc-udp-ports=${VANTA_WEBRTC_UDP_PORTS:-40000-40049}",
+      ]
+    shm_size: "2gb"
+    environment:
+      - VANTA_API_TOKEN=${VANTA_API_TOKEN:?VANTA_API_TOKEN must be set}
+      - VANTA_JWT_SECRET=${VANTA_JWT_SECRET:?VANTA_JWT_SECRET must be set}
+      - VANTA_NODE_NAME=vanta-node-chrome
+      - VANTA_NODE_ZONE=local
+      - VANTA_PROFILE_ROOT=/var/lib/vanta/profiles
+      - VANTA_CTL_ENDPOINT=vanta-ctl:10000
+      - VANTA_MESH_LISTEN_PORT=10000
+      # Unset unless given, see above.
+      - VANTA_TLS_CERT
+      - VANTA_TLS_KEY
+      - VANTA_CTL_CA
+    volumes:
+      - vanta-node-chrome-data:/var/lib/vanta
+      - ./certs/vanta-node-chrome:/etc/vanta/tls:ro
+    ports:
+      - "10001:10001"
+      # WebRTC media; see the top of this file.
+      - "${VANTA_WEBRTC_UDP_PORTS:-40000-40049}:${VANTA_WEBRTC_UDP_PORTS:-40000-40049}/udp"
+    depends_on:
+      - vanta-ctl
+    restart: unless-stopped
+
+  vanta-node-blood:
+    build:
+      context: ..
+      dockerfile: images/blood-browser/Dockerfile
+    environment:
+      - VANTA_API_TOKEN=${VANTA_API_TOKEN:?VANTA_API_TOKEN must be set}
+      - VANTA_JWT_SECRET=${VANTA_JWT_SECRET:?VANTA_JWT_SECRET must be set}
+      - VANTA_NODE_NAME=vanta-node-blood
+      - VANTA_NODE_ZONE=local
+      - VANTA_PROFILE_ROOT=/var/lib/vanta/profiles
+      - VANTA_CTL_ENDPOINT=vanta-ctl:10000
+      - VANTA_MESH_LISTEN_PORT=10000
+      # Unset unless given, see above.
+      - VANTA_TLS_CERT
+      - VANTA_TLS_KEY
+      - VANTA_CTL_CA
+    volumes:
+      - vanta-node-blood-data:/var/lib/vanta
+      - ./certs/vanta-node-blood:/etc/vanta/tls:ro
+    ports:
+      - "10002:10001"
+    depends_on:
+      - vanta-ctl
+    restart: unless-stopped
+
+volumes:
+  vanta-ctl-data:
+  vanta-node-chrome-data:
+  vanta-node-blood-data:

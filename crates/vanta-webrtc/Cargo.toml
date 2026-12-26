@@ -1,0 +1,26 @@
+[package]
+name = "vanta-webrtc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "On-demand 0-FPS WebRTC live view: X11 capture, H.264 encoding, str0m transport, guarded input"
+
+[lints]
+workspace = true
+
+[features]
+default = ["x264-encoder"]
+x264-encoder = ["dep:x264"]
+
+[dependencies]
+vanta-policy = { path = "../vanta-policy" }
+vanta-proto = { path = "../vanta-proto" }
+openh264 = "0.9"
+parking_lot = "0.12"
+rustix = { version = "1", features = ["fs"] }
+serde.workspace = true
+serde_json.workspace = true
+str0m = { version = "0.26", default-features = false, features = ["rust-crypto"] }
+x11rb = { version = "0.14", features = ["damage", "randr", "shm", "xfixes", "xtest"] }
+x264 = { version = "0.5", optional = true }
+yuv = { version = "0.8", features = ["fast_mode"] }

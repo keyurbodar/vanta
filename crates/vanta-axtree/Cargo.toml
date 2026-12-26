@@ -1,0 +1,25 @@
+[package]
+name = "vanta-axtree"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+bytes = "1"
+vanta-proto = { path = "../vanta-proto" }
+serde.workspace = true
+serde_json.workspace = true
+similar = "2"
+slotmap = "1"
+sonic-rs = "0.5"
+
+[dev-dependencies]
+divan = "0.1"
+proptest = "1"
+
+[[bench]]
+name = "axtree_bench"
+harness = false

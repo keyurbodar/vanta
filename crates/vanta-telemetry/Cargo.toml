@@ -1,0 +1,14 @@
+[package]
+name = "vanta-telemetry"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+vanta-proto = { path = "../vanta-proto" }
+parking_lot = "0.12"
+serde.workspace = true
+serde_json.workspace = true

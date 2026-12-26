@@ -1,0 +1,23 @@
+[package]
+name = "vanta-mesh"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+vanta-proto = { path = "../vanta-proto" }
+vanta-vault = { path = "../vanta-vault" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+bytes = "1"
+quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring", "x509-parser"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+tokio = { version = "1", features = ["full"] }
+
+[dev-dependencies]
+proptest = "1"

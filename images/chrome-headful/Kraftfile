@@ -1,0 +1,9 @@
+spec: v0.6
+
+name: vanta-chrome-headful
+
+runtime: base:latest
+
+rootfs: ./Dockerfile
+
+cmd: ["/usr/local/bin/vanta-node", "serve", "--pid1", "--engine", "chrome", "--headful", "--screen-size", "1920x1080", "--warm-pool-min", "1", "--bind", "0.0.0.0:10001", "--cdp-port", "9222", "--display", ":1", "--no-sandbox"]

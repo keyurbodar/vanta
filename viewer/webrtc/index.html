@@ -1,0 +1,944 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Vanta Live View</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body { width: 100%; height: 100%; overflow: hidden; background: #000; }
+    #video, #viewport {
+      display: block;
+      width: 100vw;
+      height: 100vh;
+      object-fit: contain;
+      user-select: none;
+      -webkit-user-select: none;
+      outline: none;
+      background: #000;
+      cursor: default;
+    }
+    #viewport { display: none; }
+    #video.readonly, #viewport.readonly { pointer-events: none; }
+    #agent-cursor {
+      position: fixed;
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      border: 2px solid #ff5500;
+      background: rgba(255, 85, 0, 0.25);
+      pointer-events: none;
+      transform: translate(-50%, -50%) scale(1);
+      transition: left 90ms ease-out, top 90ms ease-out, opacity 250ms ease, transform 120ms ease;
+      opacity: 0;
+      z-index: 9999;
+    }
+    #agent-cursor.pulse { transform: translate(-50%, -50%) scale(1.7); }
+    #vanta-dock {
+      position: fixed;
+      left: 50%;
+      bottom: 12px;
+      transform: translateX(-50%);
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 6px 14px;
+      border-radius: 999px;
+      background: rgba(16, 18, 24, 0.86);
+      backdrop-filter: blur(12px);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      color: #e5e7eb;
+      font: 12px/1.2 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, monospace;
+      box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
+      z-index: 10000;
+      user-select: none;
+    }
+    #vanta-dock .vanta-pill {
+      padding: 3px 8px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.08);
+      white-space: nowrap;
+    }
+    #vanta-dock .vanta-act {
+      cursor: pointer;
+      background: rgba(255, 102, 0, 0.22);
+      border: 1px solid rgba(255, 102, 0, 0.5);
+      color: #ffd6bd;
+    }
+    #vanta-dock .vanta-act:hover { background: rgba(255, 102, 0, 0.36); }
+    #vanta-dock .vanta-ok { color: #86efac; }
+    #vanta-dock .vanta-sep { width: 1px; height: 14px; background: rgba(255, 255, 255, 0.14); }
+    #vanta-dock select {
+      background: rgba(255, 255, 255, 0.08);
+      color: #e5e7eb;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      border-radius: 999px;
+      padding: 2px 8px;
+      font: inherit;
+      outline: none;
+      cursor: pointer;
+    }
+  </style>
+</head>
+<body>
+  <video id="video" autoplay playsinline muted tabindex="0"></video>
+  <canvas id="viewport" tabindex="0"></canvas>
+  <div id="agent-cursor"></div>
+  <script>
+    (function () {
+      const WEBRTC_FALLBACK_TIMEOUT_MS = 2500;
+      const FALLBACK_WS_PATHS = ['/stream', '/ws'];
+
+      const video = document.getElementById('video');
+      const canvas = document.getElementById('viewport');
+      const ctx = canvas.getContext('2d', { alpha: false });
+      const params = new URLSearchParams(window.location.search);
+
+      function parseBoolParam(keys) {
+        for (const k of keys) {
+          const v = params.get(k);
+          if (v !== null) {
+            const n = v.toLowerCase();
+            return n === '1' || n === 'true' || n === 'yes';
+          }
+        }
+        return false;
+      }
+
+      const serverLockedReadOnly = Boolean(
+        window.VANTA_LIVE_VIEW_READ_ONLY || window.KERNEL_LIVE_VIEW_READ_ONLY
+      );
+      let readOnly = serverLockedReadOnly || parseBoolParam(['readOnly', 'readonly', 'ro']);
+      let dc = null;
+      let pc = null;
+      let sig = null;
+      let fallbackWs = null;
+      let fallbackReconnectTimer = null;
+      let fallbackActive = false;
+      let fallbackPathIdx = 0;
+      let fallbackOpenedOnce = false;
+      let videoDelivered = false;
+      let videoFallbackTimer = null;
+      let connectedPosted = false;
+      let frameMeta = { deviceWidth: 1280, deviceHeight: 720 };
+
+      function applyReadOnly() {
+        video.classList.toggle('readonly', readOnly);
+        canvas.classList.toggle('readonly', readOnly);
+      }
+      applyReadOnly();
+
+      function parentOrigin() {
+        if (window.parent === window || !document.referrer) return null;
+        try {
+          const u = new URL(document.referrer);
+          return u.origin === 'null' ? null : u.origin;
+        } catch (_) { return null; }
+      }
+
+      function postParent(payload) {
+        const origin = parentOrigin();
+        if (origin) window.parent.postMessage(payload, origin);
+      }
+
+      function announceConnected() {
+        if (connectedPosted) return;
+        connectedPosted = true;
+        const caps = ['setReadOnly'];
+        postParent({ type: 'VANTA_CONNECTED', capabilities: caps, readOnly });
+        postParent({ type: 'KERNEL_CONNECTED', capabilities: caps, readOnly });
+      }
+
+      window.addEventListener('message', function (ev) {
+        const allowed = parentOrigin();
+        if (!allowed || ev.source !== window.parent || ev.origin !== allowed) return;
+        const msg = ev.data;
+        if (!msg || typeof msg !== 'object') return;
+        if (msg.type === 'VANTA_SET_READ_ONLY' || msg.type === 'KERNEL_SET_READ_ONLY') {
+          readOnly = serverLockedReadOnly ? true : Boolean(msg.readOnly);
+          applyReadOnly();
+          postParent({
+            type: msg.type === 'KERNEL_SET_READ_ONLY' ? 'KERNEL_READ_ONLY_CHANGED' : 'VANTA_READ_ONLY_CHANGED',
+            readOnly: readOnly,
+            requestId: msg.requestId || undefined,
+          });
+        }
+      });
+
+      function sendDc(payload) {
+        if (readOnly || !dc || dc.readyState !== 'open') return;
+        dc.send(JSON.stringify(payload));
+      }
+
+      function sendCanvasInput(payload) {
+        if (readOnly || !fallbackWs || fallbackWs.readyState !== WebSocket.OPEN) return;
+        fallbackWs.send(JSON.stringify(payload));
+      }
+
+      function mapPointFor(el, contentWRef, contentHRef, clientX, clientY) {
+        const rect = el.getBoundingClientRect();
+        const w = contentWRef || 1280;
+        const h = contentHRef || 720;
+        if (!rect.width || !rect.height) return { x: 0, y: 0 };
+        const scale = Math.min(rect.width / w, rect.height / h);
+        const contentW = w * scale;
+        const contentH = h * scale;
+        const offsetX = rect.left + (rect.width - contentW) / 2;
+        const offsetY = rect.top + (rect.height - contentH) / 2;
+        return {
+          x: Math.max(0, Math.min(w - 1, Math.round((clientX - offsetX) / scale))),
+          y: Math.max(0, Math.min(h - 1, Math.round((clientY - offsetY) / scale))),
+        };
+      }
+
+      function mapPoint(clientX, clientY) {
+        return mapPointFor(video, video.videoWidth, video.videoHeight, clientX, clientY);
+      }
+
+      function mapCanvasPoint(clientX, clientY) {
+        return mapPointFor(canvas, frameMeta.deviceWidth, frameMeta.deviceHeight, clientX, clientY);
+      }
+
+      function btnName(b) { return b === 1 ? 'middle' : b === 2 ? 'right' : 'left'; }
+      function modMask(e) {
+        return (e.altKey ? 1 : 0) | (e.ctrlKey ? 2 : 0) | (e.metaKey ? 4 : 0) | (e.shiftKey ? 8 : 0);
+      }
+
+      video.addEventListener('mousedown', (e) => {
+        if (readOnly) return;
+        video.focus();
+        const p = mapPoint(e.clientX, e.clientY);
+        sendDc({ type: 'mouse', event: 'down', x: p.x, y: p.y, button: btnName(e.button), clicks: e.detail || 1, modifiers: modMask(e) });
+      });
+      video.addEventListener('mouseup', (e) => {
+        if (readOnly) return;
+        const p = mapPoint(e.clientX, e.clientY);
+        sendDc({ type: 'mouse', event: 'up', x: p.x, y: p.y, button: btnName(e.button), clicks: e.detail || 1, modifiers: modMask(e) });
+      });
+      video.addEventListener('mousemove', (e) => {
+        if (readOnly) return;
+        const p = mapPoint(e.clientX, e.clientY);
+        sendDc({ type: 'mouse', event: 'move', x: p.x, y: p.y, modifiers: modMask(e) });
+      });
+      video.addEventListener('wheel', (e) => {
+        if (readOnly) return;
+        e.preventDefault();
+        const p = mapPoint(e.clientX, e.clientY);
+        sendDc({ type: 'mouse', event: 'wheel', x: p.x, y: p.y, dx: e.deltaX, dy: e.deltaY, modifiers: modMask(e) });
+      }, { passive: false });
+      video.addEventListener('contextmenu', (e) => e.preventDefault());
+      video.addEventListener('keydown', (e) => {
+        if (readOnly) return;
+        e.preventDefault();
+        sendDc({ type: 'key', event: 'down', key: e.key, code: e.code, text: e.key.length === 1 ? e.key : '', modifiers: modMask(e) });
+      });
+      video.addEventListener('keyup', (e) => {
+        if (readOnly) return;
+        e.preventDefault();
+        sendDc({ type: 'key', event: 'up', key: e.key, code: e.code, modifiers: modMask(e) });
+      });
+
+      let pendingMove = null;
+      let moveRaf = 0;
+
+      function flushPendingMove() {
+        if (moveRaf) {
+          cancelAnimationFrame(moveRaf);
+          moveRaf = 0;
+        }
+        if (pendingMove) {
+          const payload = pendingMove;
+          pendingMove = null;
+          sendCanvasInput(payload);
+        }
+      }
+
+      function scheduleMouseMove(payload) {
+        pendingMove = payload;
+        if (!moveRaf) {
+          moveRaf = requestAnimationFrame(() => {
+            moveRaf = 0;
+            if (pendingMove) {
+              const p = pendingMove;
+              pendingMove = null;
+              sendCanvasInput(p);
+            }
+          });
+        }
+      }
+
+      function normalizeWheelDelta(e) {
+        const scale = e.deltaMode === 1 ? 32 : (e.deltaMode === 2 ? 400 : 1);
+        return { dx: e.deltaX * scale, dy: e.deltaY * scale };
+      }
+
+      canvas.addEventListener('mousedown', (e) => {
+        ensureAudioContext();
+        if (readOnly) return;
+        canvas.focus();
+        flushPendingMove();
+        const p = mapCanvasPoint(e.clientX, e.clientY);
+        sendCanvasInput({ type: 'input_mouse', eventType: 'mousePressed', x: p.x, y: p.y, button: btnName(e.button), clickCount: e.detail || 1, modifiers: modMask(e) });
+      });
+      canvas.addEventListener('mouseup', (e) => {
+        if (readOnly) return;
+        flushPendingMove();
+        const p = mapCanvasPoint(e.clientX, e.clientY);
+        sendCanvasInput({ type: 'input_mouse', eventType: 'mouseReleased', x: p.x, y: p.y, button: btnName(e.button), clickCount: e.detail || 1, modifiers: modMask(e) });
+      });
+      canvas.addEventListener('mousemove', (e) => {
+        if (readOnly) return;
+        const p = mapCanvasPoint(e.clientX, e.clientY);
+        scheduleMouseMove({ type: 'input_mouse', eventType: 'mouseMoved', x: p.x, y: p.y, modifiers: modMask(e) });
+      });
+      canvas.addEventListener('wheel', (e) => {
+        if (readOnly) return;
+        e.preventDefault();
+        flushPendingMove();
+        const p = mapCanvasPoint(e.clientX, e.clientY);
+        const w = normalizeWheelDelta(e);
+        sendCanvasInput({ type: 'input_mouse', eventType: 'mouseWheel', x: p.x, y: p.y, deltaX: w.dx, deltaY: w.dy, modifiers: modMask(e) });
+      }, { passive: false });
+      canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+      canvas.addEventListener('keydown', (e) => {
+        ensureAudioContext();
+        if (readOnly) return;
+        if (e.key === 'Meta') return;
+        const lower = e.key.toLowerCase();
+        if ((e.metaKey || e.ctrlKey) && lower === 'v') {
+          return;
+        }
+        if ((e.metaKey || e.ctrlKey) && lower === 'c') {
+          e.preventDefault();
+          sendCanvasInput({ type: 'copy' });
+          return;
+        }
+        if (e.metaKey && lower === 'r') {
+          releaseAllKeys();
+          return;
+        }
+        e.preventDefault();
+        if (e.metaKey && !e.ctrlKey && ['a', 'x', 'z', 'f', 'l'].includes(lower)) {
+          sendCanvasInput({ type: 'input_keyboard', eventType: 'keyDown', key: 'Control', code: 'ControlLeft', text: '', modifiers: 2 });
+          sendCanvasInput({ type: 'input_keyboard', eventType: 'keyDown', key: lower, code: e.code, text: lower, modifiers: 2 });
+          sendCanvasInput({ type: 'input_keyboard', eventType: 'keyUp', key: lower, code: e.code, text: '', modifiers: 2 });
+          sendCanvasInput({ type: 'input_keyboard', eventType: 'keyUp', key: 'Control', code: 'ControlLeft', text: '', modifiers: 0 });
+          return;
+        }
+        sendCanvasInput({ type: 'input_keyboard', eventType: 'keyDown', key: e.key, code: e.code, text: e.key.length === 1 ? e.key : '', modifiers: modMask(e) & ~4 });
+      });
+      canvas.addEventListener('keyup', (e) => {
+        if (readOnly) return;
+        if (e.key === 'Meta') return;
+        const lower = e.key.toLowerCase();
+        if ((e.metaKey || e.ctrlKey) && (lower === 'v' || lower === 'c')) {
+          return;
+        }
+        e.preventDefault();
+        sendCanvasInput({ type: 'input_keyboard', eventType: 'keyUp', key: e.key, code: e.code, modifiers: modMask(e) & ~4 });
+      });
+      function releaseAllKeys() {
+        if (fallbackWs && fallbackWs.readyState === WebSocket.OPEN) {
+          fallbackWs.send(JSON.stringify({ type: 'release_keys' }));
+        }
+      }
+      window.addEventListener('blur', releaseAllKeys);
+      document.addEventListener('visibilitychange', () => {
+        if (document.hidden) releaseAllKeys();
+      });
+      window.addEventListener('dragover', (e) => {
+        if (!readOnly) e.preventDefault();
+      });
+      window.addEventListener('drop', (e) => {
+        if (readOnly) return;
+        e.preventDefault();
+        const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+        if (!file || file.size > 10 * 1024 * 1024) return;
+        const reader = new FileReader();
+        reader.onload = () => {
+          const res = String(reader.result || '');
+          const idx = res.indexOf(',');
+          if (idx >= 0) {
+            sendCanvasInput({ type: 'upload_file', name: file.name, data_b64: res.slice(idx + 1) });
+          }
+        };
+        reader.readAsDataURL(file);
+      });
+      window.addEventListener('paste', (e) => {
+        if (readOnly) return;
+        const text = e.clipboardData && e.clipboardData.getData('text/plain');
+        if (!text) return;
+        e.preventDefault();
+        if (videoDelivered && dc && dc.readyState === 'open') {
+          for (const ch of text.slice(0, 4096)) {
+            const key = ch === '\n' || ch === '\r' ? 'Enter' : ch === '\t' ? 'Tab' : ch;
+            sendDc({ type: 'key', event: 'down', key, code: '', modifiers: 0 });
+            sendDc({ type: 'key', event: 'up', key, code: '', modifiers: 0 });
+          }
+        } else {
+          sendCanvasInput({ type: 'paste', text: text.slice(0, 4096) });
+        }
+      });
+
+      function buildQuery(extra) {
+        const q = new URLSearchParams(extra || {});
+        const token = params.get('t') || params.get('token') || '';
+        if (token) q.set('t', token);
+        const roParam = params.get('ro');
+        if (readOnly) {
+          q.set('ro', '1');
+        } else if (roParam !== null) {
+          q.set('ro', roParam);
+        }
+        return q.toString();
+      }
+
+      function signalUrl() {
+        const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+        const base = window.location.pathname.replace(/\/$/, '');
+        const qs = buildQuery();
+        return proto + '//' + window.location.host + base + '/rtc' + (qs ? '?' + qs : '');
+      }
+
+      function buildFallbackWsUrl(pathSuffix) {
+        const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+        const base = window.location.pathname.replace(/\/$/, '');
+        const qs = buildQuery({ pacing: 'ack' });
+        return proto + '//' + window.location.host + base + pathSuffix + (qs ? '?' + qs : '');
+      }
+
+      function markVideoDelivered() {
+        if (videoDelivered) return;
+        videoDelivered = true;
+        if (videoFallbackTimer) {
+          clearTimeout(videoFallbackTimer);
+          videoFallbackTimer = null;
+        }
+        fallbackActive = false;
+        clearTimeout(fallbackReconnectTimer);
+        if (fallbackWs) {
+          try { fallbackWs.onclose = null; fallbackWs.close(); } catch (_) {}
+          fallbackWs = null;
+        }
+        canvas.style.display = 'none';
+        video.style.display = 'block';
+        applyReadOnly();
+      }
+
+      video.addEventListener('playing', markVideoDelivered);
+      video.addEventListener('loadeddata', markVideoDelivered);
+
+      let decodedFramesSec = 0;
+      let currentFps = 0;
+      let currentRttMs = 0;
+      let dockState = { node: 'local', zone: 'local', session: '', control: 'AgentActive', rssMb: 0, cpuPct: 0, profiles: [], audioOn: false };
+      let dockEls = null;
+      const showDock = parseBoolParam(['ui', 'dock', 'bar']);
+
+      function initDock() {
+        if (!showDock || dockEls) return;
+        const dock = document.createElement('div');
+        dock.id = 'vanta-dock';
+        const mk = (cls, txt) => {
+          const s = document.createElement('span');
+          s.className = 'vanta-pill' + (cls ? ' ' + cls : '');
+          s.textContent = txt;
+          return s;
+        };
+        const sep = () => {
+          const d = document.createElement('span');
+          d.className = 'vanta-sep';
+          return d;
+        };
+        const nodeSel = document.createElement('select');
+        nodeSel.title = 'VPS / Node';
+        const profSel = document.createElement('select');
+        profSel.title = 'Session / Profile';
+        const ctrlEl = mk('vanta-act', readOnly ? 'RO' : 'AgentActive');
+        const audioEl = mk('vanta-act', 'Audio: Click');
+        const fpsEl = mk('vanta-ok', '0 fps');
+        const rttEl = mk('', '-- ms');
+        const cpuEl = mk('', '0% cpu');
+        const ramEl = mk('', '0 MiB');
+
+        profSel.addEventListener('change', (e) => {
+          const target = e.target.value;
+          if (!target || target === dockState.session) return;
+          const u = new URL(window.location.href);
+          u.pathname = '/s/' + encodeURIComponent(target);
+          window.location.href = u.toString();
+        });
+        nodeSel.addEventListener('change', (e) => {
+          const target = e.target.value;
+          if (!target || !target.startsWith('http')) return;
+          window.location.href = target;
+        });
+
+        ctrlEl.addEventListener('click', (e) => {
+          e.stopPropagation();
+          if (readOnly) return;
+          const next = dockState.control === 'HumanControl' ? 'release' : 'takeover';
+          sendCanvasInput({ type: 'control', action: next });
+        });
+        audioEl.addEventListener('click', (e) => {
+          e.stopPropagation();
+          ensureAudioContext();
+          if (audioCtx) {
+            if (audioCtx.state === 'running') {
+              audioCtx.suspend().catch(() => {});
+              dockState.audioOn = false;
+            } else {
+              audioCtx.resume().catch(() => {});
+              dockState.audioOn = true;
+            }
+            renderDock();
+          }
+        });
+
+        dock.append(nodeSel, profSel, sep(), ctrlEl, audioEl, sep(), fpsEl, rttEl, cpuEl, ramEl);
+        document.body.appendChild(dock);
+        dockEls = { nodeSel, profSel, ctrlEl, audioEl, fpsEl, rttEl, cpuEl, ramEl, lastProfKey: '' };
+      }
+
+      function renderDock() {
+        if (!dockEls) return;
+        const nodeLabel = 'vps: ' + dockState.node + (dockState.zone ? ' (' + dockState.zone + ')' : '');
+        if (!dockEls.nodeSel.options.length || dockEls.nodeSel.options[0].textContent !== nodeLabel) {
+          dockEls.nodeSel.innerHTML = '';
+          const opt = document.createElement('option');
+          opt.value = window.location.href;
+          opt.textContent = nodeLabel;
+          dockEls.nodeSel.appendChild(opt);
+          const peers = (params.get('nodes') || '').split(',').map((s) => s.trim()).filter(Boolean);
+          for (const peer of peers) {
+            const o = document.createElement('option');
+            o.value = peer;
+            o.textContent = 'vps: ' + peer.replace(/^https?:\/\//, '');
+            dockEls.nodeSel.appendChild(o);
+          }
+        }
+        const curSess = dockState.session || 'live';
+        const profList = [curSess, ...dockState.profiles.filter((p) => p !== curSess)];
+        const profKey = profList.join('|');
+        if (dockEls.lastProfKey !== profKey) {
+          dockEls.lastProfKey = profKey;
+          dockEls.profSel.innerHTML = '';
+          for (const p of profList) {
+            const o = document.createElement('option');
+            o.value = p;
+            o.textContent = 'profile: ' + p;
+            if (p === curSess) o.selected = true;
+            dockEls.profSel.appendChild(o);
+          }
+        }
+        dockEls.ctrlEl.textContent = readOnly ? 'Read-Only' : dockState.control;
+        dockEls.audioEl.textContent = (audioCtx && audioCtx.state === 'running') ? 'Audio: On' : 'Audio: Muted';
+        dockEls.fpsEl.textContent = currentFps + ' fps';
+        dockEls.rttEl.textContent = currentRttMs > 0 ? (currentRttMs + ' ms') : '-- ms';
+        dockEls.cpuEl.textContent = dockState.cpuPct + '% cpu';
+        dockEls.ramEl.textContent = dockState.rssMb + ' MiB';
+      }
+
+      if (showDock) {
+        initDock();
+        setInterval(() => {
+          currentFps = decodedFramesSec;
+          decodedFramesSec = 0;
+          if (fallbackWs && fallbackWs.readyState === WebSocket.OPEN) {
+            fallbackWs.send(JSON.stringify({ type: 'ping', t: performance.now() }));
+          }
+          renderDock();
+        }, 1000);
+      }
+
+      let videoDecoder = null;
+      let decoderConfigured = false;
+      let decoderNeedsKey = true;
+      let decoderCodec = 'avc1.42E028';
+      let pendingKeyFrame = null;
+
+      let lastKfReqAt = 0;
+      function requestKeyframe() {
+        const now = performance.now();
+        if (now - lastKfReqAt < 2000) return;
+        lastKfReqAt = now;
+        if (fallbackWs && fallbackWs.readyState === WebSocket.OPEN) {
+          fallbackWs.send(JSON.stringify({ type: 'keyframe' }));
+        }
+      }
+
+      async function ensureVideoDecoder() {
+        if (decoderConfigured && videoDecoder && videoDecoder.state === 'configured') {
+          return true;
+        }
+        if (typeof VideoDecoder === 'undefined' || typeof EncodedVideoChunk === 'undefined') {
+          return false;
+        }
+        const candidates = ['avc1.42E028', 'avc1.420028', 'avc1.42E01F', 'avc1.42001F'];
+        for (const c of candidates) {
+          try {
+            const sup = await VideoDecoder.isConfigSupported({
+              codec: c,
+              optimizeForLatency: true,
+              hardwareAcceleration: 'prefer-hardware',
+            });
+            if (sup && sup.supported) {
+              decoderCodec = c;
+              break;
+            }
+          } catch (_) {}
+        }
+        try {
+          if (videoDecoder) {
+            try { videoDecoder.close(); } catch (_) {}
+          }
+          videoDecoder = new VideoDecoder({
+            output: function (frame) {
+              const w = frame.displayWidth || frame.codedWidth;
+              const h = frame.displayHeight || frame.codedHeight;
+              if (w > 0 && h > 0 && (canvas.width !== w || canvas.height !== h)) {
+                canvas.width = w;
+                canvas.height = h;
+              }
+              ctx.drawImage(frame, 0, 0);
+              frame.close();
+              decodedFramesSec++;
+            },
+            error: function () {
+              decoderConfigured = false;
+              decoderNeedsKey = true;
+              requestKeyframe();
+            },
+          });
+          videoDecoder.configure({
+            codec: decoderCodec,
+            optimizeForLatency: true,
+            hardwareAcceleration: 'prefer-hardware',
+          });
+          decoderConfigured = true;
+          decoderNeedsKey = true;
+          if (pendingKeyFrame) {
+            const buf = pendingKeyFrame;
+            pendingKeyFrame = null;
+            handleH264Binary(buf);
+          } else {
+            requestKeyframe();
+          }
+          return true;
+        } catch (_) {
+          decoderConfigured = false;
+          return false;
+        }
+      }
+
+      let audioCtx = null;
+      let audioDecoder = null;
+      let nextAudioTime = 0;
+
+      function ensureAudioContext() {
+        try {
+          if (!audioCtx && (window.AudioContext || window.webkitAudioContext)) {
+            const Ctor = window.AudioContext || window.webkitAudioContext;
+            audioCtx = new Ctor({ sampleRate: 48000, latencyHint: 'interactive' });
+          }
+          if (audioCtx && audioCtx.state === 'suspended') {
+            audioCtx.resume().catch(() => {});
+          }
+        } catch (_) {}
+      }
+
+      function ensureAudioDecoder() {
+        if (audioDecoder && audioDecoder.state === 'configured') return true;
+        if (typeof AudioDecoder === 'undefined' || typeof EncodedAudioChunk === 'undefined') {
+          return false;
+        }
+        try {
+          audioDecoder = new AudioDecoder({
+            output: function (audioData) {
+              if (!audioCtx || audioCtx.state !== 'running') {
+                audioData.close();
+                return;
+              }
+              const ch = audioData.numberOfChannels;
+              const frames = audioData.numberOfFrames;
+              const buf = audioCtx.createBuffer(ch, frames, audioData.sampleRate);
+              for (let c = 0; c < ch; c++) {
+                const plane = new Float32Array(frames);
+                audioData.copyTo(plane, { planeIndex: c, format: 'f32-planar' });
+                buf.copyToChannel(plane, c);
+              }
+              audioData.close();
+              const src = audioCtx.createBufferSource();
+              src.buffer = buf;
+              src.connect(audioCtx.destination);
+              const now = audioCtx.currentTime;
+              if (nextAudioTime < now || nextAudioTime > now + 0.15) {
+                nextAudioTime = now + 0.02;
+              }
+              src.start(nextAudioTime);
+              nextAudioTime += buf.duration;
+            },
+            error: function () {
+              audioDecoder = null;
+            },
+          });
+          audioDecoder.configure({ codec: 'opus', sampleRate: 48000, numberOfChannels: 2 });
+          return true;
+        } catch (_) {
+          audioDecoder = null;
+          return false;
+        }
+      }
+
+      function handleAudioBinary(buf) {
+        if (buf.byteLength <= 16 || !audioCtx || audioCtx.state !== 'running') return;
+        if (!ensureAudioDecoder()) return;
+        const view = new DataView(buf);
+        const tsMs = view.getUint32(12, true);
+        try {
+          audioDecoder.decode(new EncodedAudioChunk({
+            type: 'key',
+            timestamp: tsMs * 1000,
+            data: new Uint8Array(buf, 16),
+          }));
+        } catch (_) {}
+      }
+
+      const agentCursorEl = document.getElementById('agent-cursor');
+      let agentCursorTimer = null;
+      function showAgentCursor(x, y, action) {
+        if (!agentCursorEl) return;
+        const el = videoDelivered ? video : canvas;
+        const rect = el.getBoundingClientRect();
+        const w = frameMeta.deviceWidth || 1280;
+        const h = frameMeta.deviceHeight || 720;
+        const scale = Math.min(rect.width / w, rect.height / h);
+        const offsetX = rect.left + (rect.width - w * scale) / 2;
+        const offsetY = rect.top + (rect.height - h * scale) / 2;
+        agentCursorEl.style.left = (offsetX + x * scale) + 'px';
+        agentCursorEl.style.top = (offsetY + y * scale) + 'px';
+        agentCursorEl.style.opacity = '1';
+        if (action === 'click' || action === 'dblclick') {
+          agentCursorEl.classList.add('pulse');
+          setTimeout(() => agentCursorEl.classList.remove('pulse'), 160);
+        }
+        clearTimeout(agentCursorTimer);
+        agentCursorTimer = setTimeout(() => { agentCursorEl.style.opacity = '0'; }, 1500);
+      }
+
+      let decoderInitPromise = null;
+      function handleH264Binary(buf) {
+        if (buf.byteLength <= 16) return;
+        const view = new DataView(buf);
+        if (
+          view.getUint8(0) === 0x48 &&
+          view.getUint8(1) === 0x42 &&
+          view.getUint8(2) === 0x41 &&
+          view.getUint8(3) === 0x31
+        ) {
+          handleAudioBinary(buf);
+          return;
+        }
+        if (
+          view.getUint8(0) !== 0x48 ||
+          view.getUint8(1) !== 0x42 ||
+          view.getUint8(2) !== 0x56 ||
+          view.getUint8(3) !== 0x31
+        ) {
+          return;
+        }
+        const isKey = (view.getUint8(4) & 1) !== 0;
+        const width = view.getUint16(8, true);
+        const height = view.getUint16(10, true);
+        const tsMs = view.getUint32(12, true);
+        if (width > 0 && height > 0) {
+          frameMeta = { deviceWidth: width, deviceHeight: height };
+        }
+        if (!decoderConfigured) {
+          if (isKey) pendingKeyFrame = buf;
+          if (!decoderInitPromise) {
+            decoderInitPromise = ensureVideoDecoder().finally(() => {
+              decoderInitPromise = null;
+            });
+          }
+          return;
+        }
+        if (decoderNeedsKey && !isKey) return;
+        decoderNeedsKey = false;
+        try {
+          if (!isKey && videoDecoder.decodeQueueSize > 12) {
+            decoderNeedsKey = true;
+            requestKeyframe();
+            return;
+          }
+          const chunk = new EncodedVideoChunk({
+            type: isKey ? 'key' : 'delta',
+            timestamp: tsMs * 1000,
+            data: new Uint8Array(buf, 16),
+          });
+          videoDecoder.decode(chunk);
+        } catch (_) {
+          decoderConfigured = false;
+          decoderNeedsKey = true;
+          requestKeyframe();
+        }
+      }
+
+      function connectFallbackCanvas() {
+        const suffix = FALLBACK_WS_PATHS[fallbackPathIdx % FALLBACK_WS_PATHS.length];
+        fallbackWs = new WebSocket(buildFallbackWsUrl(suffix));
+        fallbackWs.binaryType = 'arraybuffer';
+        fallbackWs.onopen = function () {
+          fallbackOpenedOnce = true;
+          decoderNeedsKey = true;
+          ensureVideoDecoder();
+          announceConnected();
+        };
+        fallbackWs.onmessage = function (ev) {
+          if (ev.data instanceof ArrayBuffer) {
+            handleH264Binary(ev.data);
+            return;
+          }
+          let msg;
+          try { msg = JSON.parse(ev.data); } catch (_) { return; }
+          if (msg.type === 'clipboard' && typeof msg.text === 'string' && navigator.clipboard) {
+            navigator.clipboard.writeText(msg.text).catch(() => {});
+            return;
+          }
+          if (msg.type === 'agent_cursor' && typeof msg.x === 'number' && typeof msg.y === 'number') {
+            showAgentCursor(msg.x, msg.y, msg.action || 'move');
+            return;
+          }
+          if (msg.type === 'pong' && typeof msg.t === 'number') {
+            currentRttMs = Math.max(1, Math.round(performance.now() - msg.t));
+            renderDock();
+            return;
+          }
+          if (msg.type === 'stats') {
+            dockState.node = msg.node || dockState.node;
+            dockState.zone = msg.zone || dockState.zone;
+            dockState.session = msg.session || dockState.session;
+            dockState.control = msg.control_mode || dockState.control;
+            dockState.rssMb = typeof msg.rss_mb === 'number' ? msg.rss_mb : dockState.rssMb;
+            dockState.cpuPct = typeof msg.cpu_pct === 'number' ? msg.cpu_pct : dockState.cpuPct;
+            if (Array.isArray(msg.profiles)) dockState.profiles = msg.profiles;
+            renderDock();
+            return;
+          }
+          if (msg.type === 'frame' && msg.data) {
+            if (msg.metadata && msg.metadata.deviceWidth && msg.metadata.deviceHeight) {
+              frameMeta = msg.metadata;
+            }
+            const img = new Image();
+            img.onload = function () {
+              if (canvas.width !== img.naturalWidth || canvas.height !== img.naturalHeight) {
+                canvas.width = img.naturalWidth;
+                canvas.height = img.naturalHeight;
+              }
+              ctx.drawImage(img, 0, 0);
+              if (fallbackWs && fallbackWs.readyState === WebSocket.OPEN && typeof msg.seq === 'number') {
+                fallbackWs.send(JSON.stringify({ type: 'ack', seq: msg.seq }));
+              }
+            };
+            const mime = msg.data.startsWith('iVBOR') ? 'image/png' : 'image/jpeg';
+            img.src = 'data:' + mime + ';base64,' + msg.data;
+          }
+        };
+        fallbackWs.onclose = function () {
+          if (!fallbackOpenedOnce) {
+            fallbackPathIdx = (fallbackPathIdx + 1) % FALLBACK_WS_PATHS.length;
+          }
+          clearTimeout(fallbackReconnectTimer);
+          fallbackReconnectTimer = setTimeout(connectFallbackCanvas, 1000);
+        };
+      }
+
+      function fallbackToCanvas() {
+        if (videoDelivered) return;
+        if (videoFallbackTimer) {
+          clearTimeout(videoFallbackTimer);
+          videoFallbackTimer = null;
+        }
+        try { if (dc) dc.close(); } catch (_) {}
+        try { if (pc) pc.close(); } catch (_) {}
+        try { if (sig) sig.close(); } catch (_) {}
+        dc = null;
+        pc = null;
+        sig = null;
+        video.srcObject = null;
+        video.style.display = 'none';
+        canvas.style.display = 'block';
+        applyReadOnly();
+        if (!fallbackActive) {
+          fallbackActive = true;
+          connectFallbackCanvas();
+        }
+      }
+
+      async function connect() {
+        video.style.display = 'none';
+        canvas.style.display = 'block';
+        fallbackActive = true;
+        connectFallbackCanvas();
+
+        videoFallbackTimer = setTimeout(function () {
+          if (!videoDelivered) fallbackToCanvas();
+        }, WEBRTC_FALLBACK_TIMEOUT_MS);
+
+        if (typeof RTCPeerConnection !== 'function') {
+          fallbackToCanvas();
+          return;
+        }
+
+        pc = new RTCPeerConnection({ iceServers: [] });
+        pc.addTransceiver('video', { direction: 'recvonly' });
+        dc = pc.createDataChannel('input', { ordered: true });
+        pc.ontrack = (ev) => { video.srcObject = ev.streams[0] || new MediaStream([ev.track]); };
+        pc.oniceconnectionstatechange = () => {
+          if (!pc) return;
+          if (pc.iceConnectionState === 'failed' || pc.iceConnectionState === 'disconnected') {
+            fallbackToCanvas();
+          }
+        };
+        pc.onconnectionstatechange = () => {
+          if (!pc) return;
+          if (pc.connectionState === 'failed' || pc.connectionState === 'disconnected') {
+            fallbackToCanvas();
+          }
+        };
+
+        sig = new WebSocket(signalUrl());
+        sig.onopen = async () => {
+          if (fallbackActive || !pc) return;
+          const offer = await pc.createOffer();
+          await pc.setLocalDescription(offer);
+          sig.send(JSON.stringify({ type: 'offer', sdp: offer.sdp }));
+          announceConnected();
+        };
+        sig.onerror = () => {
+          if (!videoDelivered) fallbackToCanvas();
+        };
+        sig.onclose = () => {
+          if (!videoDelivered) fallbackToCanvas();
+        };
+        pc.onicecandidate = (ev) => {
+          if (ev.candidate && sig && sig.readyState === WebSocket.OPEN) {
+            sig.send(JSON.stringify({ type: 'ice', candidate: ev.candidate.candidate }));
+          }
+        };
+        sig.onmessage = async (ev) => {
+          if (fallbackActive || !pc) return;
+          const msg = JSON.parse(ev.data);
+          if (msg.type === 'answer') {
+            await pc.setRemoteDescription({ type: 'answer', sdp: msg.sdp });
+          } else if (msg.type === 'ice' && msg.candidate) {
+            await pc.addIceCandidate({ candidate: msg.candidate, sdpMid: '0' });
+          }
+        };
+      }
+
+      connect();
+    })();
+  </script>
+</body>
+</html>

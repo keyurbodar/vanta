@@ -1,0 +1,21 @@
+[package]
+name = "vanta-store"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+vanta-flow-core = { path = "../vanta-flow-core" }
+vanta-proto = { path = "../vanta-proto" }
+vanta-vault = { path = "../vanta-vault" }
+parking_lot = "0.12"
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

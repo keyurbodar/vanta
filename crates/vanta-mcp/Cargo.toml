@@ -1,0 +1,22 @@
+[package]
+name = "vanta-mcp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait = "0.1"
+vanta-proto = { path = "../vanta-proto" }
+rmcp = { version = "3.17", default-features = false, features = ["server", "transport-io", "transport-streamable-http-server"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { version = "1", features = ["io-std", "rt", "sync"] }
+
+[dev-dependencies]
+http = "1"
+http-body-util = "0.1"
+tokio = { version = "1", features = ["full"] }

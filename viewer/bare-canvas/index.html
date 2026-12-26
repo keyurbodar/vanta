@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Vanta Live View</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body { width: 100%; height: 100%; overflow: hidden; background: #000; }
+    #viewport {
+      display: block;
+      width: 100vw;
+      height: 100vh;
+      object-fit: contain;
+      user-select: none;
+      -webkit-user-select: none;
+      outline: none;
+      cursor: default;
+    }
+    #viewport.readonly { pointer-events: none; }
+  </style>
+</head>
+<body>
+  <canvas id="viewport" tabindex="0"></canvas>
+  <script>
+    (function () {
+      const canvas = document.getElementById('viewport');
+      const ctx = canvas.getContext('2d', { alpha: false });
+      const params = new URLSearchParams(window.location.search);
+
+      function parseBoolParam(keys) {
+        for (const k of keys) {
+          const v = params.get(k);
+          if (v !== null) {
+            const norm = v.toLowerCase();
+            return norm === '1' || norm === 'true' || norm === 'yes';
+          }
+        }
+        return false;
+      }
+
+      const serverLockedReadOnly = Boolean(
+        window.VANTA_LIVE_VIEW_READ_ONLY || window.KERNEL_LIVE_VIEW_READ_ONLY
+      );
+      let readOnly = serverLockedReadOnly || parseBoolParam(['readOnly', 'readonly', 'ro']);
+      let frameMeta = { deviceWidth: 1280, deviceHeight: 720 };
+      let ws = null;
+      let reconnectTimer = null;
+
+      function applyReadOnlyUI() {
+        canvas.classList.toggle('readonly', readOnly);
+      }
+      applyReadOnlyUI();
+
+      function parentOrigin() {
+        if (window.parent === window || !document.referrer) return null;
+        try {
+          const u = new URL(document.referrer);
+          return u.origin === 'null' ? null : u.origin;
+        } catch (_) {
+          return null;
+        }
+      }
+
+      function postToParent(payload) {
+        const origin = parentOrigin();
+        if (!origin) return;
+        window.parent.postMessage(payload, origin);
+      }
+
+      window.addEventListener('message', function (ev) {
+        const allowed = parentOrigin();
+        if (!allowed || ev.source !== window.parent || ev.origin !== allowed) return;
+        const msg = ev.data;
+        if (!msg || typeof msg !== 'object') return;
+        if (msg.type === 'VANTA_SET_READ_ONLY' || msg.type === 'KERNEL_SET_READ_ONLY') {
+          const requested = Boolean(msg.readOnly);
+          readOnly = serverLockedReadOnly ? true : requested;
+          applyReadOnlyUI();
+          const replyType = msg.type === 'KERNEL_SET_READ_ONLY'
+            ? 'KERNEL_READ_ONLY_CHANGED'
+            : 'VANTA_READ_ONLY_CHANGED';
+          postToParent({
+            type: replyType,
+            readOnly: readOnly,
+            requestId: msg.requestId || undefined,
+          });
+        }
+      });
+
+      function sendInput(payload) {
+        if (readOnly || !ws || ws.readyState !== WebSocket.OPEN) return;
+        ws.send(JSON.stringify(payload));
+      }
+
+      function mapPoint(clientX, clientY) {
+        const rect = canvas.getBoundingClientRect();
+        const w = frameMeta.deviceWidth || 1280;
+        const h = frameMeta.deviceHeight || 720;
+        if (!rect.width || !rect.height) return { x: 0, y: 0 };
+        const scale = Math.min(rect.width / w, rect.height / h);
+        const contentW = w * scale;
+        const contentH = h * scale;
+        const offsetX = rect.left + (rect.width - contentW) / 2;
+        const offsetY = rect.top + (rect.height - contentH) / 2;
+        return {
+          x: Math.max(0, Math.min(w - 1, Math.round((clientX - offsetX) / scale))),
+          y: Math.max(0, Math.min(h - 1, Math.round((clientY - offsetY) / scale))),
+        };
+      }
+
+      function mouseButton(btn) {
+        if (btn === 1) return 'middle';
+        if (btn === 2) return 'right';
+        return 'left';
+      }
+
+      function modifiersMask(e) {
+        return (e.altKey ? 1 : 0) | (e.ctrlKey ? 2 : 0) | (e.metaKey ? 4 : 0) | (e.shiftKey ? 8 : 0);
+      }
+
+      canvas.addEventListener('mousedown', function (e) {
+        if (readOnly) return;
+        canvas.focus();
+        const pt = mapPoint(e.clientX, e.clientY);
+        sendInput({
+          type: 'input_mouse',
+          eventType: 'mousePressed',
+          x: pt.x,
+          y: pt.y,
+          button: mouseButton(e.button),
+          clickCount: e.detail || 1,
+          modifiers: modifiersMask(e),
+        });
+      });
+
+      canvas.addEventListener('mouseup', function (e) {
+        if (readOnly) return;
+        const pt = mapPoint(e.clientX, e.clientY);
+        sendInput({
+          type: 'input_mouse',
+          eventType: 'mouseReleased',
+          x: pt.x,
+          y: pt.y,
+          button: mouseButton(e.button),
+          clickCount: e.detail || 1,
+          modifiers: modifiersMask(e),
+        });
+      });
+
+      canvas.addEventListener('mousemove', function (e) {
+        if (readOnly) return;
+        const pt = mapPoint(e.clientX, e.clientY);
+        sendInput({
+          type: 'input_mouse',
+          eventType: 'mouseMoved',
+          x: pt.x,
+          y: pt.y,
+          modifiers: modifiersMask(e),
+        });
+      });
+
+      canvas.addEventListener('wheel', function (e) {
+        if (readOnly) return;
+        e.preventDefault();
+        const pt = mapPoint(e.clientX, e.clientY);
+        sendInput({
+          type: 'input_mouse',
+          eventType: 'mouseWheel',
+          x: pt.x,
+          y: pt.y,
+          deltaX: e.deltaX,
+          deltaY: e.deltaY,
+          modifiers: modifiersMask(e),
+        });
+      }, { passive: false });
+
+      canvas.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+
+      canvas.addEventListener('keydown', function (e) {
+        if (readOnly) return;
+        e.preventDefault();
+        sendInput({
+          type: 'input_keyboard',
+          eventType: 'keyDown',
+          key: e.key,
+          code: e.code,
+          text: e.key.length === 1 ? e.key : '',
+          modifiers: modifiersMask(e),
+        });
+      });
+
+      canvas.addEventListener('keyup', function (e) {
+        if (readOnly) return;
+        e.preventDefault();
+        sendInput({
+          type: 'input_keyboard',
+          eventType: 'keyUp',
+          key: e.key,
+          code: e.code,
+          modifiers: modifiersMask(e),
+        });
+      });
+
+      function buildWsUrl() {
+        const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+        const basePath = window.location.pathname.replace(/\/$/, '');
+        const token = params.get('t') || params.get('token') || '';
+        const q = new URLSearchParams({ pacing: 'ack' });
+        if (token) q.set('t', token);
+        return proto + '//' + window.location.host + basePath + '/stream?' + q.toString();
+      }
+
+      function connect() {
+        ws = new WebSocket(buildWsUrl());
+        ws.onopen = function () {
+          const caps = ['setReadOnly'];
+          postToParent({ type: 'VANTA_CONNECTED', capabilities: caps, readOnly: readOnly });
+          postToParent({ type: 'KERNEL_CONNECTED', capabilities: caps, readOnly: readOnly });
+        };
+        ws.onmessage = function (ev) {
+          let msg;
+          try { msg = JSON.parse(ev.data); } catch (_) { return; }
+          if (msg.type === 'frame' && msg.data) {
+            if (msg.metadata && msg.metadata.deviceWidth && msg.metadata.deviceHeight) {
+              frameMeta = msg.metadata;
+            }
+            const img = new Image();
+            img.onload = function () {
+              if (canvas.width !== img.naturalWidth || canvas.height !== img.naturalHeight) {
+                canvas.width = img.naturalWidth;
+                canvas.height = img.naturalHeight;
+              }
+              ctx.drawImage(img, 0, 0);
+              if (ws && ws.readyState === WebSocket.OPEN && typeof msg.seq === 'number') {
+                ws.send(JSON.stringify({ type: 'ack', seq: msg.seq }));
+              }
+            };
+            img.src = 'data:image/jpeg;base64,' + msg.data;
+          }
+        };
+        ws.onclose = function () {
+          clearTimeout(reconnectTimer);
+          reconnectTimer = setTimeout(connect, 1000);
+        };
+      }
+
+      connect();
+    })();
+  </script>
+</body>
+</html>
