@@ -112,6 +112,7 @@ Vanta stores all local runtime state, profiles, vault data, and VPS configuratio
 ## Documentation
 
 - [Architecture](docs/architecture.md)
+- [Benchmarks (v0.1.0)](docs/benchmarks.md)
 - [HTTP and WebSocket API](docs/api.md)
 - [CLI and Dot-Directory Reference](docs/cli.md)
 - [Deployment (Docker, Multi-VPS, Unikraft)](docs/deployment.md)
