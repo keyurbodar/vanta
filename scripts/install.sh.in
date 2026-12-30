@@ -1,0 +1,41 @@
+#!/bin/sh
+# Packaged with a fixed tag and digest by scripts/package-release.sh.
+set -eu
+main() {
+    version='@VERSION@'
+    digest='@SHA256@'
+    asset="vanta-$version-linux-x86_64.tar.gz"
+    url="https://github.com/keyurbodar/vanta/releases/download/$version/$asset"
+    destination=${VANTA_INSTALL_DIR:-"$HOME/.local/bin"}
+    case "$(uname -s)-$(uname -m)" in
+        Linux-x86_64) ;;
+        *) echo 'The prebuilt Vanta release requires Linux x86_64 (Ubuntu 24.04).' >&2; exit 1 ;;
+    esac
+    for tool in curl tar sha256sum mktemp install; do
+        command -v "$tool" >/dev/null || { echo "Missing $tool" >&2; exit 1; }
+    done
+    work=$(mktemp -d)
+    trap 'rm -rf -- "$work"' EXIT
+    trap 'exit 1' HUP INT TERM
+    echo "Downloading Vanta $version for Linux x86_64..."
+    curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 "$url" -o "$work/$asset"
+    (cd "$work" && printf '%s  %s\n' "$digest" "$asset" | sha256sum -c -)
+    tar -xzf "$work/$asset" -C "$work" vanta vanta-node vanta-ctl
+    for bin in vanta vanta-node vanta-ctl; do
+        if ! "$work/$bin" --help >/dev/null; then
+            echo 'Cannot run Vanta. On Ubuntu 24.04 install libx264-164 with apt, then retry.' >&2
+            exit 1
+        fi
+    done
+    mkdir -p -- "$destination"
+    for bin in vanta vanta-node vanta-ctl; do
+        install -m 755 "$work/$bin" "$destination/$bin"
+    done
+    echo "Installed vanta, vanta-node and vanta-ctl in $destination"
+    case ":${PATH:-}:" in
+        *":$destination:"*) ;;
+        *) echo "Add $destination to your PATH before using vanta." ;;
+    esac
+    echo 'Run vanta doctor to check your browser installation.'
+}
+main

@@ -24,8 +24,8 @@ vanta doctor
 
 # Navigation and AXTree snapshots
 vanta open https://example.com
-vanta snapshot -i -c
-vanta snapshot -i -c --diff
+vanta snapshot -i
+vanta snapshot -i --diff
 
 # Interactions
 vanta click @e3

@@ -46,4 +46,4 @@ All `/v1/*` endpoints require `Authorization: Bearer $VANTA_API_TOKEN` when boun
 - `GET /v1/nodes`, `POST /v1/nodes/{register,bootstrap-script}`, `GET /v1/bootstrap/vanta-node`
 - `GET /v1/profiles`, `PUT/DELETE /v1/profiles/{name}`, `POST /v1/profiles/{name}/lease`
 - `GET/POST /v1/flows`, `GET/DELETE /v1/flows/{name}`
-- `POST /mcp`: Streamable HTTP MCP server (56 tools).
+- `POST /mcp`: Streamable HTTP MCP server (62 tools).

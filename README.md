@@ -12,7 +12,7 @@ Most automation stacks bolt together Playwright, VNC or Neko, GStreamer, Python 
 | :--- | :--- |
 | **Live human view** | 60 FPS `libx264` with AVX-512/AVX2 SIMD dirty-rect YUV420, 48 kHz stereo Opus audio, 0 ms HTTPS WebCodecs fallback, and direct `str0m` WebRTC UDP. |
 | **Atomic takeover** | Human clicks or `?ui=1` dock actions fence the agent in milliseconds with zero leaked CDP keystrokes. Server-enforced `?ro=1` read-only mode cannot be unlocked client-side. |
-| **Agent primitives** | Compact `@e1` multi-frame AXTree snapshots (`sonic-rs` SIMD JSON), `/v1/observe`, `/v1/act`, `/v1/extract`, 56-tool MCP server (`rmcp`), and sandboxed Lua 5.4 batch scripts (`mlua`). |
+| **Agent primitives** | Compact `@e1` multi-frame AXTree snapshots (`sonic-rs` SIMD JSON), `/v1/observe`, `/v1/act`, `/v1/extract`, 62-tool MCP server (`rmcp`), and sandboxed Lua 5.4 batch scripts (`mlua`). |
 | **Fetch, map, and crawl** | Built-in `vanta-crawl` engine: `/v1/map` (sitemaps + links), `/v1/scrape` (Readability + Markdown + PDF + auto Chrome escalation), `/v1/crawl`, `/v1/pdf`, and `/v1/screenshot`. |
 | **Stealth and security** | `Page.addScriptToEvaluateOnNewDocument` fingerprint and Web Worker patches, `Sec-CH-UA` scrubbing, ad/media blocker, strict SSRF egress policy, jailed filesystem, PGID/PTY reaping, and AES-256-GCM encrypted vault. |
 | **Multi-VPS fleet** | `vanta-ctl` coordinates remote `vanta-node` hosts over mTLS QUIC with warm browser pools, idle hibernation, and zero-compile binary push (`GET /v1/bootstrap/vanta-node`). |
@@ -22,23 +22,40 @@ Most automation stacks bolt together Playwright, VNC or Neko, GStreamer, Python 
 | Binary | Role | Typical Size |
 | :--- | :--- | ---: |
 | `vanta` | CLI client with zero-config local daemon auto-start | ~14 MB |
-| `vanta-node` | PID-1 sandbox host: Chromium/CDP, 60 FPS video/audio, stealth, and `vanta-crawl` | ~20 MB |
+| `vanta-node` | PID-1 sandbox host: Chromium/CDP, 60 FPS video/audio, stealth, and `vanta-crawl` | ~27 MB |
 | `vanta-ctl` | Multi-VPS control plane, mTLS QUIC mesh, SQLite store, and MCP server | ~18 MB |
 
 ## Quick Start
 
-### Prerequisites (Ubuntu 24.04)
+### Install the prebuilt release (Ubuntu 24.04, x86_64)
+
+Install Chrome or Chromium separately, then run the following commands.
+
+```sh
+sudo apt install libx264-164
+curl -fsSL https://github.com/keyurbodar/vanta/releases/latest/download/install.sh | sh
+export PATH="$HOME/.local/bin:$PATH"
+vanta doctor
+vanta open https://example.com
+vanta snapshot -i
+```
+
+The [release](https://github.com/keyurbodar/vanta/releases/latest) includes all three binaries and SHA-256 checksums. The installer verifies the archive before writing to `~/.local/bin`. Set `VANTA_INSTALL_DIR` to choose another directory. Add that directory to your shell's PATH for future sessions. For live viewing, install Xvfb, PulseAudio, pulseaudio-utils and xclip.
+
+### Build prerequisites (Ubuntu 24.04)
 
 ```bash
 sudo apt-get update && sudo apt-get install -y \
   libx264-dev cmake pkg-config xvfb pulseaudio pulseaudio-utils xclip
 ```
 
-### Build
+### Build from source
 
 ```bash
 cargo build --release -p vanta -p vanta-node -p vanta-ctl
 ```
+
+If you built from source, add `$PWD/target/release` to your PATH.
 
 ### Run a Live Headful Node
 
@@ -47,7 +64,7 @@ export VANTA_API_TOKEN="$(openssl rand -hex 32)"
 export VANTA_JWT_SECRET="$(openssl rand -hex 32)"
 export PULSE_SINK="vanta_sink"
 
-./target/release/vanta-node serve \
+vanta-node serve \
   --engine chrome \
   --headful \
   --display :99 \
@@ -62,7 +79,7 @@ export PULSE_SINK="vanta_sink"
 ```bash
 # Open a page and inspect interactive elements
 vanta open https://news.ycombinator.com
-vanta snapshot -i -c
+vanta snapshot -i
 vanta click @e3
 
 # Stateless scrape to clean Markdown (0 Chrome RAM)
