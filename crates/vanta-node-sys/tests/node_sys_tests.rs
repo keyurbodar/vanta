@@ -109,7 +109,7 @@ fn jailed_fs_crud_zip_and_strict_traversal_defense() {
         .write("workspace/sub/hello.txt", b"hello vanta")
         .expect("write");
     assert!(written.is_file);
-    assert_eq!(written.size_bytes, 18);
+    assert_eq!(written.size_bytes, b"hello vanta".len() as u64);
 
     assert_eq!(
         fs.read("workspace/sub/hello.txt").expect("read"),

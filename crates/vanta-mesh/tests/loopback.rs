@@ -421,7 +421,7 @@ fn certificates_carry_exactly_the_role_they_were_issued_for() {
         "vanta-ctl",
         "localhost",
         "local",
-        "HB-CTL",
+        "VANTA-CTL",
         "Local",
         "vanta-ctl.",
     ] {

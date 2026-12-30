@@ -227,6 +227,27 @@ async fn live_view_html_selects_webrtc_or_bare_canvas_and_enforces_readonly_and_
     blood_srv.shutdown().await;
 }
 
+async fn next_stream_event(
+    ws: &mut tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
+) -> Value {
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let msg = ws.next().await.expect("ws stream").expect("ws msg");
+            let WsMessage::Text(text) = msg else {
+                panic!("expected text event, got {msg:?}");
+            };
+            let event: Value = serde_json::from_str(&text).expect("event json");
+            if event["type"] != "stats" {
+                return event;
+            }
+        }
+    })
+    .await
+    .expect("stream event timeout")
+}
+
 #[tokio::test]
 async fn stream_ws_activates_capture_delivers_ack_paced_frame_rejects_readonly_and_halts_on_close()
 {
@@ -260,15 +281,8 @@ async fn stream_ws_activates_capture_delivers_ack_paced_frame_rejects_readonly_a
         .publish_frame("AAAA".to_string(), FrameMetadata::new(1280, 720));
     assert_eq!(seq, 1);
 
-    let msg = tokio::time::timeout(Duration::from_secs(2), ws.next())
-        .await
-        .expect("frame timeout")
-        .expect("ws stream")
-        .expect("ws msg");
-    let frame_json: Value = match msg {
-        WsMessage::Text(t) => serde_json::from_str(&t).expect("frame json"),
-        other => panic!("expected text frame, got {other:?}"),
-    };
+    // Periodic telemetry can arrive before either the frame or the error.
+    let frame_json = next_stream_event(&mut ws).await;
     assert_eq!(frame_json["type"], "frame");
     assert_eq!(frame_json["seq"], 1);
     assert_eq!(frame_json["data"], "AAAA");
@@ -294,15 +308,7 @@ async fn stream_ws_activates_capture_delivers_ack_paced_frame_rejects_readonly_a
     .await
     .expect("send mouse");
 
-    let err_msg = tokio::time::timeout(Duration::from_secs(2), ws.next())
-        .await
-        .expect("ro error timeout")
-        .expect("ws stream")
-        .expect("ws msg");
-    let err_json: Value = match err_msg {
-        WsMessage::Text(t) => serde_json::from_str(&t).expect("err json"),
-        other => panic!("expected text error, got {other:?}"),
-    };
+    let err_json = next_stream_event(&mut ws).await;
     assert_eq!(err_json["type"], "error");
     assert_eq!(err_json["code"], "read_only_violation");
 
@@ -352,7 +358,7 @@ async fn jailed_fs_crud_zip_and_strict_traversal_rejection() {
         .await
         .expect("json");
     assert_eq!(rd["content"], "vanta");
-    assert_eq!(rd["size_bytes"], 12);
+    assert_eq!(rd["size_bytes"], "vanta".len());
 
     let ls: Value = client
         .get(format!("{base_url}/v1/fs/list?path=work/sub"))

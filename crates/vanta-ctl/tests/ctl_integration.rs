@@ -945,7 +945,7 @@ async fn control_plane_names_cannot_be_registered() {
         "vanta-ctl",
         "localhost",
         "local",
-        "HB-CTL",
+        "VANTA-CTL",
         "Local",
         "localhost.",
         "role-ctl.hb.internal",
